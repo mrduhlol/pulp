@@ -1,11 +1,12 @@
 import {createSpatial} from './spatial';
 type AudioSettings = {enabled:boolean;bands:number[];bass:number;treble:number;volume:number;balance:number;limiter:boolean;autoHeadroom?:boolean;spatialEnabled?:boolean;spatialWidth?:number;spatialHeadphones?:boolean};
-type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:BiquadFilterNode;filters:BiquadFilterNode[];bass:BiquadFilterNode;treble:BiquadFilterNode;gain:GainNode;pan:StereoPannerNode;compressor:DynamicsCompressorNode};
+type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:BiquadFilterNode;filters:BiquadFilterNode[];bass:BiquadFilterNode;treble:BiquadFilterNode;gain:GainNode;pan:StereoPannerNode;compressor:DynamicsCompressorNode;disconnect:()=>void};
 // Runs only in the selected tab after the user opens Pulp.
 (() => {
   if ((globalThis as typeof globalThis & {__pulp?: {apply: (next: AudioSettings) => unknown}}).__pulp) return;
   const frequencies = [32,64,125,250,500,1000,2000,4000,8000,16000];
   const graphs = new Map<HTMLMediaElement,Graph>();
+  const sources = new WeakMap<HTMLMediaElement,MediaElementAudioSourceNode>();
   let context: AudioContext | undefined;
   let settings:AudioSettings = {enabled:true, bands:Array(10).fill(0), bass:0, treble:0, volume:80, balance:0, limiter:true,autoHeadroom:true};
   function eligible(media: HTMLMediaElement) {
@@ -34,12 +35,21 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
     graph.compressor.threshold.value = on && settings.limiter ? -6 : 0;
     graph.compressor.ratio.value = on && settings.limiter ? 12 : 1;
   }
+  function prune() {
+    for (const [media, graph] of graphs) {
+      if (media.isConnected !== false) continue;
+      graph.disconnect();
+      graphs.delete(media);
+    }
+  }
   function attach() {
+    prune();
     for (const media of document.querySelectorAll<HTMLMediaElement>('audio,video')) {
       if (graphs.has(media) || !eligible(media)) continue;
       try {
         context ||= new AudioContext();
-        const source = context.createMediaElementSource(media);
+        const source = sources.get(media) ?? context.createMediaElementSource(media);
+        sources.set(media, source);
         const filters = frequencies.map(frequency => new BiquadFilterNode(context!, {type:'peaking', frequency, Q:1.1}));
         const bass = new BiquadFilterNode(context!,{type:'lowshelf',frequency:120});
         const treble = new BiquadFilterNode(context!,{type:'highshelf',frequency:6000});
@@ -49,18 +59,23 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
         const chain = [source,preamp,...filters,bass,treble,spatial.input];
         chain.slice(0,-1).forEach((node,i) => node.connect(chain[i+1]));
         spatial.output.connect(gain);gain.connect(pan);pan.connect(compressor);compressor.connect(context.destination);
-        const graph = {spatial,probe:new BiquadFilterNode(context),preamp,filters,bass,treble,gain,pan,compressor};
+        const disconnect = () => {
+          for (const node of [...chain, spatial.output, gain, pan, compressor]) {
+            try { node.disconnect(); } catch {}
+          }
+        };
+        const graph = {spatial,probe:new BiquadFilterNode(context),preamp,filters,bass,treble,gain,pan,compressor,disconnect};
         graphs.set(media,graph); update(graph);
       } catch { /* A site may already own this media element's source node. */ }
     }
     context?.resume().catch(() => {});
   }
   (globalThis as typeof globalThis & {__pulp?: {apply: (next: AudioSettings) => unknown}}).__pulp = {apply(next: AudioSettings) {
-    settings = next; attach(); graphs.forEach(update);
+    settings = next; prune(); attach(); graphs.forEach(update);
     return {connected:graphs.size, media:document.querySelectorAll<HTMLMediaElement>('audio,video').length, title:document.title};
   }};
   document.addEventListener('play',attach,true);
   document.addEventListener('loadedmetadata',attach,true);
-  if (typeof MutationObserver !== 'undefined') new MutationObserver(() => { if ([...document.querySelectorAll<HTMLMediaElement>('audio,video')].some(media => !media.paused)) attach(); }).observe(document.documentElement,{childList:true,subtree:true});
+  if (typeof MutationObserver !== 'undefined') new MutationObserver(() => { prune(); if ([...document.querySelectorAll<HTMLMediaElement>('audio,video')].some(media => !media.paused)) attach(); }).observe(document.documentElement,{childList:true,subtree:true});
   document.addEventListener('pointerdown',() => context?.resume().catch(() => {}),true);
 })();

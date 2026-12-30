@@ -17,15 +17,33 @@ function normalize(value:Partial<Settings> | null | undefined):Settings {
  return {spatialEnabled:next.spatialEnabled===true,spatialWidth:clamp(next.spatialWidth,0,100,50),spatialHeadphones:next.spatialHeadphones===true,autoHeadroom:next.autoHeadroom!==false,enabled:typeof next.enabled==='boolean'?next.enabled:true,limiter:typeof next.limiter==='boolean'?next.limiter:true,bands:defaults.bands.map((_,i)=>clamp(next.bands?.[i],-12,12)),bass:clamp(next.bass,0,12),treble:clamp(next.treble,0,12),volume:clamp(next.volume,0,100,80),balance:clamp(next.balance,-100,100),preset:typeof next.preset==='string' && (profiles[next.preset] || next.preset.startsWith('user:') || ['Custom','Saved profile'].includes(next.preset))?next.preset:'Custom'};
 }
 function curve(bands:number[],width=400,height=64){return bands.map((gain,i)=>`${i?'L':'M'}${i*width/9} ${height/2-gain*(height/28)}`).join(' ');}
-['32','64','125','250','500','1k','2k','4k','8k','16k'].forEach((frequency,i) => {
+const bandLabels = ['32','64','125','250','500','1k','2k','4k','8k','16k'];
+let feedbackBand: number | undefined;
+function renderFaderFeedback() {
+ if (feedbackBand === undefined) return;
+ const gain = state.bands[feedbackBand];
+ const text = `${bandLabels[feedbackBand]} Hz · ${gain > 0 ? '+' : ''}${gain} dB`;
+ const feedback = el('fader-feedback');
+ if (feedback.textContent !== text) feedback.textContent = text;
+}
+bandLabels.forEach((frequency,i) => {
  const label=document.createElement('label');label.className='band';
  const output=document.createElement('output'),input=document.createElement('input'),caption=document.createElement('span');
  input.type='range';input.min='-12';input.max='12';input.value='0';input.id=`frequency-${i}`;input.setAttribute('aria-label',`${[32,64,125,250,500,1000,2000,4000,8000,16000][i]} hertz gain`);input.dataset.band=String(i);output.id=`band-${i}`;output.htmlFor=input.id;caption.textContent=frequency;
- const feedback=()=>{el('fader-feedback').textContent=`${frequency} Hz · ${Number(input.value)>0?'+':''}${input.value} dB`;};
+ const feedback = () => {
+  feedbackBand = i;
+  renderFaderFeedback();
+ };
+ const setGain = (gain: number) => {
+  feedbackBand = i;
+  state.bands[i] = gain;
+  state.preset = 'Custom';
+  changed();
+ };
  input.title=`${frequency} Hz. Double-click to reset.`;
  input.addEventListener('focus',feedback);input.addEventListener('pointerdown',feedback);
- input.addEventListener('dblclick',()=>{state.bands[i]=0;state.preset='Custom';changed();feedback();});
- input.addEventListener('input',()=>{state.bands[i]=Number(input.value);state.preset='Custom';changed();feedback();});label.append(output,input,caption);el('bands').append(label);
+ input.addEventListener('dblclick',()=>setGain(0));
+ input.addEventListener('input',()=>setGain(Number(input.value)));label.append(output,input,caption);el('bands').append(label);
 });
 for(const [name,bands] of Object.entries(profiles)){
  const button=document.createElement('button');button.className='profile-card';button.dataset.profile=name;button.setAttribute('aria-pressed','false');
@@ -43,6 +61,7 @@ function render(){
   input.style.setProperty('--gain-start', Math.min(50,position)+'%');
   input.style.setProperty('--gain-end', Math.max(50,position)+'%');
   el(`band-${i}`).textContent=state.bands[i]>0?`+${state.bands[i]}`:String(state.bands[i]);input.setAttribute('aria-valuetext',`${state.bands[i]} decibels`);});
+ renderFaderFeedback();
  for(const key of ['bass','treble','volume','balance'] as const){const input=el<HTMLInputElement>(key);input.value=String(state[key]);input.style.setProperty('--fill',`${(state[key]-Number(input.min))/(Number(input.max)-Number(input.min))*100}%`);const text=key==='volume'?`${state[key]}%`:key==='balance'?(state[key]===0?'Center':`${Math.abs(state[key])}% ${state[key]<0?'left':'right'}`):`${state[key]} dB`;el(`${key}-value`).textContent=text;input.setAttribute('aria-valuetext',text);}
  for(const key of ['bass','treble'] as const){el(`${key}-dial`).style.setProperty('--angle',`${-135+state[key]/12*270}deg`);el(`${key}-dial`).setAttribute('aria-valuenow',String(state[key]));el(`${key}-dial`).setAttribute('aria-valuetext',`${state[key]} decibels`);}
  const path=curve(state.bands);el('curve').setAttribute('d',path);el('curve-area').setAttribute('d',`${path} L400 64 L0 64 Z`);

@@ -63,8 +63,20 @@ for(const width of [520,360])test(`all panels fit at ${width}px`,async({page})=>
  }
 });
 
-test('faders expose frequency feedback and double-click reset',async({page})=>{
- await page.goto(pageUrl);await page.locator('#frequency-3').fill('6');
+test('fader feedback follows preset changes, reset and double-click reset',async({page})=>{
+ await page.goto(pageUrl);
+ const fader=page.locator('#frequency-3');
+ await fader.fill('6');
  await expect(page.locator('#fader-feedback')).toHaveText('250 Hz · +6 dB');
- await page.locator('#frequency-3').dblclick();await expect(page.locator('#frequency-3')).toHaveValue('0');
+ await page.locator('#preset').selectOption('Warm');
+ await expect(fader).toHaveValue('1');
+ await expect(page.locator('#fader-feedback')).toHaveText('250 Hz · +1 dB');
+ await page.locator('#reset').click();
+ await expect(fader).toHaveValue('0');
+ await expect(page.locator('#fader-feedback')).toHaveText('250 Hz · 0 dB');
+ await fader.fill('5');
+ await expect(page.locator('#fader-feedback')).toHaveText('250 Hz · +5 dB');
+ await fader.dblclick();
+ await expect(fader).toHaveValue('0');
+ await expect(page.locator('#fader-feedback')).toHaveText('250 Hz · 0 dB');
 });
