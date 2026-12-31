@@ -86,8 +86,8 @@ async function sendAudio(settings:Settings){
  try{
   const [result]=await dispatchAudio(settings);
   const data=result.result;
-  el('status').textContent=data.connected?(settings.enabled?'Connected to this tab':'Equalizer bypassed'):data.media?'Player not supported':'No music detected';
-  el('source').textContent=data.connected?data.title:data.media?'Protected or cross-origin audio. Try another player.':'Start playback, then reopen Pulp.';
+  el('status').textContent=!settings.enabled?'Equalizer bypassed':data.connected?'Connected to this tab':data.media?'Player not supported':'No music detected';
+  el('source').textContent=!settings.enabled||data.connected?data.title:data.media?'Protected or cross-origin audio. Try another player.':'Start playback, then reopen Pulp.';
   el('dot').style.background=data.connected&&settings.enabled?'#d5fa7d':'#777';
  }catch{connectionError();}
 }

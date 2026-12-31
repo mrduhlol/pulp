@@ -8,6 +8,7 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
   const graphs = new Map<HTMLMediaElement,Graph>();
   const sources = new WeakMap<HTMLMediaElement,MediaElementAudioSourceNode>();
   let context: AudioContext | undefined;
+  let activated = false;
   let settings:AudioSettings = {enabled:true, bands:Array(10).fill(0), bass:0, treble:0, volume:80, balance:0, limiter:true,autoHeadroom:true};
   function eligible(media: HTMLMediaElement) {
     if (media.mediaKeys || media.srcObject || media.error) return false;
@@ -44,8 +45,11 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
   }
   function attach() {
     prune();
+    // A persisted host script may run on an origin that has no stored settings.
+    // Leave its native audio alone until an exact-origin or manual apply.
+    if (!activated) return;
     for (const media of document.querySelectorAll<HTMLMediaElement>('audio,video')) {
-      if (graphs.has(media) || !eligible(media)) continue;
+      if (!settings.enabled || graphs.has(media) || !eligible(media)) continue;
       try {
         context ||= new AudioContext();
         const source = sources.get(media) ?? context.createMediaElementSource(media);
@@ -71,7 +75,7 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
     context?.resume().catch(() => {});
   }
   (globalThis as typeof globalThis & {__pulp?: {apply: (next: AudioSettings) => unknown}}).__pulp = {apply(next: AudioSettings) {
-    settings = next; prune(); attach(); graphs.forEach(update);
+    activated = true; settings = next; prune(); attach(); graphs.forEach(update);
     return {connected:graphs.size, media:document.querySelectorAll<HTMLMediaElement>('audio,video').length, title:document.title};
   }};
   document.addEventListener('play',attach,true);

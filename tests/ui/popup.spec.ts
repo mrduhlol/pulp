@@ -5,7 +5,7 @@ test('profiles, sound controls, bypass and keyboard tabs work and persist',async
  await page.addInitScript(()=>{
   (window as any).__audioUpdates=[];
   const local={get:async()=>JSON.parse(localStorage.getItem('pulp-test')||'{}'),set:async(value:object)=>localStorage.setItem('pulp-test',JSON.stringify({...JSON.parse(localStorage.getItem('pulp-test')||'{}'),...value}))};
-  (window as any).chrome={storage:{local},tabs:{query:async()=>[{id:1}]},scripting:{executeScript:async(request:any)=>{if(request.args)(window as any).__audioUpdates.push(request.args[0]);return [{result:{connected:1,media:1,title:'Test music'}}]}}};
+  (window as any).chrome={storage:{local},tabs:{query:async()=>[{id:1}]},scripting:{executeScript:async(request:any)=>{if(request.args)(window as any).__audioUpdates.push(request.args[0]);return [{result:{connected:request.args?.[0]?.enabled===false?0:1,media:1,title:'Test music'}}]}}};
  });
  await page.goto(pageUrl);
  await expect(page.locator('#status')).toHaveText('Connected to this tab');
@@ -23,6 +23,8 @@ test('profiles, sound controls, bypass and keyboard tabs work and persist',async
  await expect(page.locator('#bass')).toHaveValue('8');
  await page.getByRole('button',{name:'Bypass equalizer',exact:true}).click();
  await expect(page.locator('#power')).toHaveAttribute('aria-pressed','false');
+ await expect(page.locator('#status')).toHaveText('Equalizer bypassed');
+ await expect(page.locator('#source')).toHaveText('Test music');
  await expect.poll(()=>page.evaluate(()=>(window as any).__audioUpdates.at(-1)?.enabled)).toBe(false);
  await page.getByRole('tab',{name:'Sound',exact:true}).focus();
  await page.keyboard.press('ArrowRight');
