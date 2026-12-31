@@ -1,6 +1,6 @@
 import {createSpatial} from './spatial';
 type AudioSettings = {enabled:boolean;bands:number[];bass:number;treble:number;volume:number;balance:number;limiter:boolean;autoHeadroom?:boolean;spatialEnabled?:boolean;spatialWidth?:number;spatialHeadphones?:boolean};
-type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:BiquadFilterNode;filters:BiquadFilterNode[];bass:BiquadFilterNode;treble:BiquadFilterNode;gain:GainNode;pan:StereoPannerNode;compressor:DynamicsCompressorNode;disconnect:()=>void};
+type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;filters:BiquadFilterNode[];bass:BiquadFilterNode;treble:BiquadFilterNode;gain:GainNode;pan:StereoPannerNode;compressor:DynamicsCompressorNode;disconnect:()=>void};
 // Runs only in the selected tab after the user opens Pulp.
 (() => {
   if ((globalThis as typeof globalThis & {__pulp?: {apply: (next: AudioSettings) => unknown}}).__pulp) return;
@@ -8,6 +8,13 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
   const graphs = new Map<HTMLMediaElement,Graph>();
   const sources = new WeakMap<HTMLMediaElement,MediaElementAudioSourceNode>();
   let context: AudioContext | undefined;
+  let probe: BiquadFilterNode | undefined;
+  let frequencyGrid: Float32Array<ArrayBuffer> | undefined;
+  const totalResponse = new Float32Array(1024);
+  const magnitudeResponse = new Float32Array(1024);
+  const phaseResponse = new Float32Array(1024);
+  let headroomKey = '';
+  let headroomPeak = 1;
   let activated = false;
   let settings:AudioSettings = {enabled:true, bands:Array(10).fill(0), bass:0, treble:0, volume:80, balance:0, limiter:true,autoHeadroom:true};
   function eligible(media: HTMLMediaElement) {
@@ -17,19 +24,45 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
     try { return src.startsWith('blob:') || src.startsWith('data:audio/') || media.crossOrigin === 'anonymous' || media.crossOrigin === 'use-credentials' || new URL(src, location.href).origin === location.origin; }
     catch { return false; }
   }
+  function computePeak() {
+    if (!settings.enabled || settings.autoHeadroom === false) return 1;
+    const key = `${settings.bands.join(',')}|${settings.bass}|${settings.treble}`;
+    if (key === headroomKey) return headroomPeak;
+    if (!frequencyGrid) {
+      frequencyGrid = new Float32Array(1024);
+      const nyquist = context!.sampleRate / 2 * .999;
+      for (let i = 0; i < 1024; i++) frequencyGrid[i] = 20 * Math.pow(nyquist / 20, i / 1023);
+    }
+    probe ||= new BiquadFilterNode(context!);
+    totalResponse.fill(1);
+    let anyActive = false;
+    const accumulate = (type: BiquadFilterType, frequency: number, Q: number, gain: number) => {
+      if (gain === 0) return;
+      anyActive = true;
+      probe!.type = type;
+      probe!.frequency.value = frequency;
+      probe!.Q.value = Q;
+      probe!.gain.value = gain;
+      probe!.getFrequencyResponse(frequencyGrid!, magnitudeResponse, phaseResponse);
+      for (let i = 0; i < 1024; i++) totalResponse[i] *= magnitudeResponse[i];
+    };
+    for (let i = 0; i < frequencies.length; i++) accumulate('peaking', frequencies[i], 1.1, settings.bands[i]);
+    accumulate('lowshelf', 120, 1, settings.bass);
+    accumulate('highshelf', 6000, 1, settings.treble);
+    let peak = 1;
+    if (anyActive) {
+      for (let i = 0; i < 1024; i++) if (totalResponse[i] > peak) peak = totalResponse[i];
+    }
+    headroomKey = key;
+    headroomPeak = peak;
+    return peak;
+  }
   function update(graph: Graph) {
     const on = settings.enabled;
     graph.filters.forEach((f,i) => f.gain.setTargetAtTime(on ? settings.bands[i] : 0, context!.currentTime, .025));
     graph.bass.gain.value = on ? settings.bass : 0;
     graph.treble.gain.value = on ? settings.treble : 0;
-    let peak=1;
-    if(on && settings.autoHeadroom!==false){
-      const frequency=new Float32Array(1024),total=new Float32Array(1024).fill(1),magnitude=new Float32Array(1024),phase=new Float32Array(1024);
-      for(let i=0;i<1024;i++)frequency[i]=20*Math.pow((context!.sampleRate/2*.999)/20,i/1023);
-      for(const filter of [...graph.filters,graph.bass,graph.treble]){graph.probe.type=filter.type;graph.probe.frequency.value=filter.frequency.value;graph.probe.Q.value=filter.Q.value;graph.probe.gain.value=filter===graph.bass?settings.bass:filter===graph.treble?settings.treble:settings.bands[graph.filters.indexOf(filter)];graph.probe.getFrequencyResponse(frequency,magnitude,phase);for(let i=0;i<1024;i++)total[i]*=magnitude[i];}
-      peak=Math.max(1,...total);
-    }
-    graph.preamp.gain.setTargetAtTime(1/peak,context!.currentTime,.025);
+    graph.preamp.gain.setTargetAtTime(1 / computePeak(), context!.currentTime, .025);
     graph.spatial.set(on && settings.spatialEnabled===true,settings.spatialWidth??50,settings.spatialHeadphones===true);
     graph.gain.gain.value = on ? settings.volume / 100 : 1;
     graph.pan.pan.value = on ? settings.balance / 100 : 0;
@@ -43,7 +76,7 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
       graphs.delete(media);
     }
   }
-  function attach() {
+  function attach(shouldUpdate = true) {
     prune();
     // A persisted host script may run on an origin that has no stored settings.
     // Leave its native audio alone until an exact-origin or manual apply.
@@ -68,18 +101,19 @@ type Graph = {spatial:ReturnType<typeof createSpatial>;preamp:GainNode;probe:Biq
             try { node.disconnect(); } catch {}
           }
         };
-        const graph = {spatial,probe:new BiquadFilterNode(context),preamp,filters,bass,treble,gain,pan,compressor,disconnect};
-        graphs.set(media,graph); update(graph);
+        const graph = {spatial,preamp,filters,bass,treble,gain,pan,compressor,disconnect};
+        graphs.set(media,graph); if (shouldUpdate) update(graph);
       } catch { /* A site may already own this media element's source node. */ }
     }
     context?.resume().catch(() => {});
   }
   (globalThis as typeof globalThis & {__pulp?: {apply: (next: AudioSettings) => unknown}}).__pulp = {apply(next: AudioSettings) {
-    activated = true; settings = next; prune(); attach(); graphs.forEach(update);
+    activated = true; settings = next; prune(); attach(false); graphs.forEach(update);
     return {connected:graphs.size, media:document.querySelectorAll<HTMLMediaElement>('audio,video').length, title:document.title};
   }};
-  document.addEventListener('play',attach,true);
-  document.addEventListener('loadedmetadata',attach,true);
+  const onMediaEvent = () => attach();
+  document.addEventListener('play',onMediaEvent,true);
+  document.addEventListener('loadedmetadata',onMediaEvent,true);
   if (typeof MutationObserver !== 'undefined') new MutationObserver(() => { prune(); if ([...document.querySelectorAll<HTMLMediaElement>('audio,video')].some(media => !media.paused)) attach(); }).observe(document.documentElement,{childList:true,subtree:true});
   document.addEventListener('pointerdown',() => context?.resume().catch(() => {}),true);
 })();

@@ -2,7 +2,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const nodes=[];
-class Node { constructor(_context,options={}){Object.assign(this,options);this.frequency={value:options.frequency||0};this.Q={value:options.Q||1};this.gain={value:0,setTargetAtTime(value){this.value=value;}};this.delayTime={value:0};this.pan={value:0};this.threshold={value:0};this.ratio={value:0};this.disconnected=false;nodes.push(this);}getFrequencyResponse(f,m){m.fill(Math.pow(10,this.gain.value/20));}connect(next){this.next=next;this.disconnected=false;}disconnect(){this.next=undefined;this.disconnected=true;} }
+let freqResponseCalls=0;
+class Node { constructor(_context,options={}){Object.assign(this,options);this.frequency={value:options.frequency||0};this.Q={value:options.Q||1};this.gain={value:0,setTargetAtTime(value){this.value=value;}};this.delayTime={value:0};this.pan={value:0};this.threshold={value:0};this.ratio={value:0};this.disconnected=false;nodes.push(this);}getFrequencyResponse(f,m){freqResponseCalls++;m.fill(Math.pow(10,this.gain.value/20));}connect(next){this.next=next;this.disconnected=false;}disconnect(){this.next=undefined;this.disconnected=true;} }
 class Context {currentTime=0;sampleRate=44100;destination=new Node();sources=new Set();createMediaElementSource(media){if(this.sources.has(media))throw new Error('InvalidStateError');this.sources.add(media);return new Node();}createGain(){return new Node();}createStereoPanner(){return new Node();}createDynamicsCompressor(){return new Node();}createBiquadFilter(){return new Node();}createDelay(){return new Node();}createChannelSplitter(){return new Node();}createChannelMerger(){return new Node();}resume(){return Promise.resolve();}}
 const media=[{src:'https://music.test/song.mp3'},{src:'https://other.test/song.mp3'},{src:'https://music.test/drm',mediaKeys:{}}];
 const listeners={};
@@ -32,4 +33,7 @@ const detached=media.pop();detached.isConnected=false;
 assert.equal(sandbox.__pulp.apply(settings).connected,1,'detached media is pruned from connected count');
 detached.isConnected=true;media.push(detached);
 assert.equal(sandbox.__pulp.apply(settings).connected,2,'reattached media reconnects without recreating MediaElementAudioSourceNode');
-console.log('PASS: safe media selection, ten bands, gain updates, graph reuse, bypass and reconnect lifecycle');
+const callsBeforeVolume=freqResponseCalls;
+for(let v=10;v<=90;v+=10)sandbox.__pulp.apply({...settings,volume:v});
+assert.equal(freqResponseCalls,callsBeforeVolume,'non-EQ updates reuse cached headroom peak');
+console.log('PASS: safe media selection, ten bands, gain updates, graph reuse, bypass, reconnect lifecycle and headroom cache');
